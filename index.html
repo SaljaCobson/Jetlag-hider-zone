@@ -538,9 +538,11 @@ $('form').addEventListener('submit', async e => {
       }
     }
     const pts = [{ lat: start.lat, lon: start.lon, d: 0, name: start.name, k: 0 }];
+    let seenTz = '';
     const add = (list, offset) => {
       for (const r of list) {
         const p = r.place || {};
+        if (!seenTz && p.tz) seenTz = p.tz;
         if (p.lat == null || r.duration == null || r.duration + offset > T) continue;
         pts.push({ lat: p.lat, lon: p.lon, d: r.duration + offset, name: p.name || 'Stop', k: r.k ?? 0 });
       }
@@ -560,7 +562,7 @@ $('form').addEventListener('submit', async e => {
     }
 
     if (pts.length === 1) return explainNoData(start, depart, tz, !!when);
-    if (!tz || tz === deviceTz) tz = all.find(r => r.place?.tz)?.place.tz || tz;
+    if (!tz || tz === deviceTz) tz = seenTz || tz;
     data = { pts, fetchedT: T, key: queryKey(), tz, depart };
     redraw(true);
     if (moved) {
