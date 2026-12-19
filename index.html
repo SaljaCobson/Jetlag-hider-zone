@@ -49,7 +49,10 @@ input[type=range]{width:100%;accent-color:var(--accent);min-height:28px}
 .sugs small{display:block;color:var(--mute)}
 .hint{font-size:13px;color:var(--mute);margin:6px 0 0}
 .opt{font-weight:400;color:var(--mute)}
-.link{display:grid;grid-template-columns:minmax(0,1fr) 84px 44px;gap:6px;margin-bottom:6px}
+.link{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:6px;margin-bottom:10px}
+.link .times{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
+.link .times label{font-weight:400;font-size:12px;color:var(--mute);margin:0 0 2px}
+input[type=time]{width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--field);font-size:16px}
 .link button{min-height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;cursor:pointer;font-size:18px}
 .note{font-size:13px;margin:6px 0 0;padding:8px 10px;border-radius:8px;background:var(--field)}
 .status{font-size:14px;min-height:21px}
@@ -93,14 +96,35 @@ input[type=range]{width:100%;accent-color:var(--accent);min-height:28px}
         <option value="805" selected>½ mile</option>
         <option value="1609">1 mile</option>
       </select>
-      <p class="hint">Shrinks near the limit, to what you could still walk.</p>
+      <p class="hint">Near the time limit it shrinks to the distance you could still walk.</p>
+    </div>
+
+    <div style="margin-top:10px;display:grid;gap:10px">
+      <div>
+        <label for="pace">Walking pace</label>
+        <select id="pace">
+          <option value="67">4 km/h (2.5 mph)</option>
+          <option value="80" selected>4.8 km/h (3 mph)</option>
+          <option value="93">5.6 km/h (3.5 mph)</option>
+        </select>
+      </div>
+      <div>
+        <label for="prewalk">Longest walk to the first stop</label>
+        <select id="prewalk">
+          <option value="5">5 min</option>
+          <option value="10">10 min</option>
+          <option value="15" selected>15 min</option>
+          <option value="20">20 min</option>
+          <option value="30">30 min</option>
+        </select>
+      </div>
     </div>
 
     <div style="margin-top:10px">
       <label>Connections the data is missing <span class="opt">optional</span></label>
       <div id="links"></div>
       <button class="ghost" id="addLink" type="button">Add a ferry, bus or ride</button>
-      <p class="hint">For example a ferry to Sorrento that takes 40 min. The zone carries on from there, assuming it leaves when you do.</p>
+      <p class="hint">A leg from your start that Transitous doesn't have: where it goes, and when it departs and arrives in local time on your departure day. The zone carries on from its arrival.</p>
     </div>
 
     <div style="margin-top:16px"><button class="go" id="goBtn" type="submit">Show zone</button></div>
@@ -143,7 +167,7 @@ h2{font-size:17px;margin:0 0 8px}
     <p class="hint" style="margin-top:12px">Tap the map to check a spot.</p>
   </section>
 
-  <p class="foot">Timetables from <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a>, a community-run worldwide transit router; coverage depends on each agency's open data, and delays aren't modelled. Walking at 4.8 km/h, up to 15 min to the first stop (30 min from a town or city centre). Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
+  <p class="foot">Timetables from <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a>, a community-run worldwide transit router; coverage depends on each agency's open data, and delays aren't modelled. Walking pace and the longest walk to the first stop are the settings above. Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
 </aside>
 
 <style>
@@ -162,7 +186,7 @@ h2{font-size:17px;margin:0 0 8px}
 <script>
 {
 const API = 'https://api.transitous.org';
-const WALK = 80;            // metres per minute (4.8 km/h)
+let WALK = 80;              // metres per minute, from the Walking pace setting
 const MI = 1609.344;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -175,8 +199,9 @@ let radius = 805;
 let limit = 4 * 60;
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('jlhz') || '{}'); } catch { return {}; } })();
-let links = Array.isArray(saved.links) ? saved.links.filter(l => l && typeof l.to === 'string').slice(0, 5) : [];
-const save = () => { try { localStorage.setItem('jlhz', JSON.stringify({ start, hrs: $('hrs').value, rad: $('rad').value, links })); } catch {} };
+let links = Array.isArray(saved.links) ? saved.links.filter(l => l && typeof l.to === 'string').slice(0, 5).map(l => ({ to: l.to, dep: l.dep || '', arr: l.arr || '' })) : [];
+const save = () => { try { localStorage.setItem('jlhz', JSON.stringify({ start, hrs: $('hrs').value, rad: $('rad').value, pace: $('pace').value, prewalk: $('prewalk').value, links })); } catch {} };
+let standIn = null;   // set only when the user chooses a stand-in date
 
 // ---------- map ----------
 const map = L.map('map', { zoomControl: true, preferCanvas: true }).setView([40.7178, -74.0431], 10);
@@ -418,16 +443,23 @@ $('sugs').addEventListener('click', e => {
   const b = e.target.closest('button[data-i]');
   if (b) pick(sugList[+b.dataset.i]);
 });
-// Enter in the start box picks the top match instead of submitting
+// Several places share a name: show them all and let the user choose
+function offerChoices(text, list) {
+  sugList = list; sugText = text;
+  showSugs(list.map((m, i) => `<li><button type="button" data-i="${i}">${esc(m.name)}<small>${esc(m.sub)}</small></button></li>`).join(''));
+}
+// Enter in the start box: one match is used, several are listed to choose from
 $('q').addEventListener('keydown', async e => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
   const text = $('q').value.trim();
   if (!text) return;
-  if (sugList.length && sugText === text) return pick(sugList[0]);
   try {
-    const list = await geocode(text);
-    if (list.length) pick(list[0]); else setStatus(`Couldn't find "${text}". Try adding the state or country.`, true);
+    const list = sugList.length && sugText === text ? sugList : await geocode(text);
+    if (!list.length) return setStatus(`Couldn't find "${text}". Try adding the state or country.`, true);
+    if (list.length === 1) return pick(list[0]);
+    offerChoices(text, list);
+    setStatus(`More than one place matches "${text}". Pick the one you mean.`);
   } catch (err) { setStatus(err.message, true); }
 });
 document.addEventListener('click', e => { if (!e.target.closest('.field')) $('sugs').hidden = true; });
@@ -447,24 +479,30 @@ const hrsOut = () => { $('hrsOut').textContent = fmtH(+$('hrs').value * 60); };
 $('hrs').addEventListener('input', hrsOut);
 $('hrs').addEventListener('change', () => { save(); if (data && sameQuery() && +$('hrs').value * 60 <= data.fetchedT) redraw(); });
 $('rad').addEventListener('change', () => { save(); if (data) redraw(); });
+$('pace').addEventListener('change', save);
+$('prewalk').addEventListener('change', save);
+$('when').addEventListener('input', () => { standIn = null; });
 $('nowBtn').addEventListener('click', () => { $('when').value = ''; });
 
-const queryKey = () => start && `${start.lat.toFixed(5)},${start.lon.toFixed(5)}|${$('when').value}|${JSON.stringify(links.filter(l => l.to.trim() && +l.min > 0))}`;
+const queryKey = () => start && [start.lat.toFixed(5), start.lon.toFixed(5), $('when').value, $('pace').value, $('prewalk').value, JSON.stringify(links)].join('|');
 const sameQuery = () => data && data.key === queryKey();
 
 // ---------- known connections ----------
 function drawLinks() {
   $('links').innerHTML = links.map((l, i) => `<div class="link">
-    <input type="text" id="lt${i}" data-i="${i}" data-f="to" value="${esc(l.to)}" placeholder="To, e.g. Sorrento" aria-label="Connection ${i + 1} destination">
-    <input type="number" id="lm${i}" data-i="${i}" data-f="min" value="${esc(l.min)}" min="1" max="720" placeholder="min" aria-label="Connection ${i + 1} minutes">
-    <button type="button" data-x="${i}" aria-label="Remove connection ${i + 1}">×</button></div>`).join('');
+    <input type="text" id="lt${i}" data-i="${i}" data-f="to" value="${esc(l.to)}" placeholder="Goes to, e.g. Sorrento" aria-label="Connection ${i + 1} destination">
+    <button type="button" data-x="${i}" aria-label="Remove connection ${i + 1}">×</button>
+    <div class="times">
+      <div><label for="ld${i}">Departs</label><input type="time" id="ld${i}" data-i="${i}" data-f="dep" value="${esc(l.dep || '')}"></div>
+      <div><label for="la${i}">Arrives</label><input type="time" id="la${i}" data-i="${i}" data-f="arr" value="${esc(l.arr || '')}"></div>
+    </div></div>`).join('');
 }
 $('links').addEventListener('input', e => { const t = e.target; if (t.dataset.f) { links[+t.dataset.i][t.dataset.f] = t.value; save(); } });
 $('links').addEventListener('click', e => { const b = e.target.closest('button[data-x]'); if (b) { links.splice(+b.dataset.x, 1); drawLinks(); save(); } });
-$('addLink').addEventListener('click', () => { if (links.length < 5) { links.push({ to: '', min: '' }); drawLinks(); $('lt' + (links.length - 1)).focus(); } });
+$('addLink').addEventListener('click', () => { if (links.length < 5) { links.push({ to: '', dep: '', arr: '' }); drawLinks(); $('lt' + (links.length - 1)).focus(); } });
 
 // ---------- dates without timetables ----------
-// Transitous only has current schedules. A date in the past (or far ahead) is moved to the same weekday and time this coming week.
+// Transitous only has current schedules. For a date it has nothing for, the tool offers (never applies by itself) the same weekday and time this coming week.
 function ymdIn(tz, d = new Date()) {
   const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
   return p; // YYYY-MM-DD
@@ -477,12 +515,12 @@ function sameWeekdaySoon(val, tz) {
   const n = new Date(today + 'T12:00:00Z'); n.setUTCDate(n.getUTCDate() + add);
   return n.toISOString().slice(0, 10) + 'T' + t;
 }
-const daysFromToday = (val, tz) => (new Date(val.split('T')[0] + 'T12:00:00Z') - new Date(ymdIn(tz) + 'T12:00:00Z')) / 864e5;
 
 // ---------- run ----------
 async function reachFrom(o, T, depart, retry) {
   const ask = () => api(['/api/v6/one-to-all', '/api/v1/one-to-all'], {
-    one: `${o.lat},${o.lon}`, maxTravelTime: T, time: depart.toISOString(), maxPreTransitTime: o.place ? 1800 : 900
+    one: `${o.lat},${o.lon}`, maxTravelTime: T, time: depart.toISOString(),
+    maxPreTransitTime: +$('prewalk').value * 60, pedestrianSpeed: (WALK / 60).toFixed(2)
   }, b => setStatus(`Downloading stations from ${o.name}… ${n0(b / 1e6, 1)} MB`));
   let res = await ask();
   if (retry && !res?.all?.length) { setStatus('Nothing came back. Asking again…'); res = await ask(); }   // the shared server sometimes answers empty
@@ -491,27 +529,40 @@ async function reachFrom(o, T, depart, retry) {
 
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
-  // Typed a town but didn't pick from the list: use the top match
+  // Typed a name but didn't pick from the list: only go ahead if exactly one place matches
   const typed = $('q').value.trim();
   if (typed && (!start || qEdited)) {
     setStatus(`Finding ${typed}…`);
     try {
       const list = await geocode(typed);
       if (!list.length) return setStatus(`Couldn't find "${typed}". Try adding the state or country.`, true);
+      if (list.length > 1) { offerChoices(typed, list); return setStatus(`More than one place matches "${typed}". Pick the one you mean, then tap Show zone.`, true); }
       pick(list[0]);
     } catch (err) { return setStatus(err.message, true); }
   }
   if (!start) return setStatus('Pick a start first: type a town, use your location or tap the map.', true);
   const T = Math.round(+$('hrs').value * 60);
   if (sameQuery() && T <= data.fetchedT) return redraw();
+
+  // Connections must be complete: destination, departure and arrival
+  const legs = [];
+  for (const [i, l] of links.entries()) {
+    const to = l.to.trim();
+    if (!to && !l.dep && !l.arr) continue;
+    if (!to || !l.dep || !l.arr) return setStatus(`Connection ${i + 1} needs where it goes, when it departs and when it arrives.`, true);
+    if (l.arr <= l.dep) return setStatus(`Connection ${i + 1} arrives before it departs. Both times are on your departure day.`, true);
+    legs.push({ to, dep: l.dep, arr: l.arr });
+  }
+
+  WALK = +$('pace').value;
   $('goBtn').disabled = true;
   $('nearest').innerHTML = '';
   $('note').hidden = true;
   try {
-    // 1. Time zone at the start, from the nearest stops
+    // 1. Time zone at the start, from the nearest stops (needed for a chosen time and for connection times)
     let tz = deviceTz;
     const when = $('when').value;
-    if (when) {
+    if (when || legs.length) {
       setStatus('Checking the local time zone…');
       const dLat = 0.03, dLon = 0.03 / Math.cos(start.lat * Math.PI / 180);
       try {
@@ -520,23 +571,11 @@ $('form').addEventListener('submit', async e => {
         if (z) tz = z;
       } catch {}
     }
+    const depart = when ? zonedToDate(when, tz) : new Date();
 
-    // 2. Departure: the chosen time, unless it's a date with no timetables
-    let use = when, moved = false;
-    if (when && daysFromToday(when, tz) < -25) { use = sameWeekdaySoon(when, tz); moved = true; }
-    let depart = use ? zonedToDate(use, tz) : new Date();
-
-    // 3. Everything reachable from the start
+    // 2. Everything reachable from the start
     setStatus(`Routing ${fmtH(T)} of transit from ${start.name}…`);
-    let all = await reachFrom(start, T, depart, !when);
-    if (!all.length && when && !moved) {
-      const alt = sameWeekdaySoon(when, tz);
-      if (alt !== when) {
-        setStatus('No timetable for that date. Trying the same weekday and time this week…');
-        const altAll = await reachFrom(start, T, zonedToDate(alt, tz), false);
-        if (altAll.length) { all = altAll; use = alt; moved = true; depart = zonedToDate(alt, tz); }
-      }
-    }
+    const all = await reachFrom(start, T, depart, !when);
     const pts = [{ lat: start.lat, lon: start.lon, d: 0, name: start.name, k: 0 }];
     let seenTz = '';
     const add = (list, offset) => {
@@ -549,33 +588,41 @@ $('form').addEventListener('submit', async e => {
     };
     add(all, 0);
 
-    // 4. Known connections the data is missing: carry on from each one
-    const legs = links.filter(l => l.to.trim() && +l.min > 0 && +l.min < T);
+    // 3. Connections the data is missing: carry on from each arrival, at its arrival time
+    const day = ymdIn(tz, depart), used = [], late = [];
     for (const l of legs) {
-      setStatus(`Finding ${l.to.trim()}…`);
-      const m = (await geocode(l.to.trim()))[0];
-      if (!m) throw new Error(`Couldn't find "${l.to.trim()}" for your connection. Try adding the region or country.`);
-      const off = Math.round(+l.min);
+      const dep = zonedToDate(`${day}T${l.dep}`, tz), arr = zonedToDate(`${day}T${l.arr}`, tz);
+      if (dep < depart - 60000) throw new Error(`Your connection to ${l.to} departs at ${l.dep}, before you leave. Change its time or your departure.`);
+      const off = Math.round((arr - depart) / 60000);
+      if (off >= T) { late.push(`${l.to} (arrives ${l.arr})`); continue; }
+      setStatus(`Finding ${l.to}…`);
+      const list = await geocode(l.to);
+      if (!list.length) throw new Error(`Couldn't find "${l.to}" for your connection. Try adding the region or country.`);
+      // the match closest to your start, named in the note below so you can check it
+      const m = list.reduce((a, b) => hav(start.lat, start.lon, b.lat, b.lon) < hav(start.lat, start.lon, a.lat, a.lon) ? b : a);
       pts.push({ lat: m.lat, lon: m.lon, d: off, name: m.name, k: 1 });
+      used.push(`${m.name}${m.sub ? ` (${m.sub})` : ''}, ${l.dep}–${l.arr}`);
       setStatus(`Routing on from ${m.name}…`);
-      add(await reachFrom(m, T - off, new Date(depart.getTime() + off * 60000), false), off);
+      add(await reachFrom(m, T - off, arr, false), off);
     }
 
-    if (pts.length === 1) return explainNoData(start, depart, tz, !!when);
+    if (pts.length === 1) return explainNoData(start, depart, tz, when);
     if (!tz || tz === deviceTz) tz = seenTz || tz;
-    data = { pts, fetchedT: T, key: queryKey(), tz, depart };
+    data = { pts, fetchedT: T, key: queryKey(), tz, depart, walk: WALK };
     redraw(true);
-    if (moved) {
-      const fmt = v => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(v.split('T')[0] + 'T12:00:00Z'));
-      $('note').textContent = `Transitous only has current timetables, so there's nothing for ${fmt(when)}. This uses the same weekday and time on ${fmt(use)}. Seasonal services (summer ferries, for example) may differ.`;
-      $('note').hidden = false;
-    }
+
+    const notes = [];
+    if (standIn) notes.push(`Stand-in date: Transitous has no timetable for ${fmtDay(standIn)}, so this shows ${fmtDay(when)}, which you chose. Seasonal services may differ.`);
+    if (used.length) notes.push(`Connections used: ${used.join('; ')}.`);
+    if (late.length) notes.push(`Not used, arrives after your time limit: ${late.join('; ')}.`);
+    if (notes.length) { $('note').textContent = notes.join(' '); $('note').hidden = false; }
   } catch (err) {
     setStatus(err.message === 'Failed to fetch' ? 'Could not reach Transitous. Check your connection and try again.' : err.message, true);
   } finally {
     $('goBtn').disabled = false;
   }
 });
+const fmtDay = v => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(v + ':00Z'));
 
 // ---------- nothing reachable: say why ----------
 async function nearestStop(at) {
@@ -591,15 +638,25 @@ async function nearestStop(at) {
   }
   return null;
 }
-async function explainNoData(from, depart, tz, chosen) {
+async function explainNoData(from, depart, tz, chosen) {   // chosen: the Leaving value, or ''
   const at = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(depart);
   data = null; projCache.clear(); zone.redraw(); $('results').hidden = true;
   setStatus('Nothing reachable. Looking for the nearest station with timetable data…');
-  const walkMin = from.place ? 30 : 15, near = await nearestStop(from);
+  const walkMin = +$('prewalk').value, near = await nearestStop(from);
   const box = $('nearest');
-  if (near && near.dist <= walkMin * WALK) {
+  const alt = chosen && sameWeekdaySoon(chosen, tz);
+  if (chosen && alt !== chosen) {
+    setStatus(`Transitous has no timetable for ${from.name} leaving ${at}. It only has current schedules, not past ones, and often not dates far ahead either.`, true);
+    box.innerHTML = `<button class="ghost" type="button">Use ${esc(fmtDay(alt))} instead</button>`;
+    box.querySelector('button').onclick = () => {
+      box.innerHTML = '';
+      standIn = chosen;
+      $('when').value = alt;
+      $('form').requestSubmit();
+    };
+  } else if (near && near.dist <= walkMin * WALK) {
     setStatus(chosen
-      ? `Nothing runs from near ${from.name} leaving ${at} in Transitous's timetable. Dates more than a few weeks out are often not loaded yet. Tap Now and try again. You can add the missing bus or ferry under Connections.`
+      ? `Nothing runs from near ${from.name} leaving ${at} in Transitous's timetable. You can add the missing bus or ferry under Connections.`
       : `Transitous has a stop near ${from.name} (${near.name}) but returned no departures from it right now. Its server may be busy, so try again in a minute. If it keeps happening, the local timetable is probably missing. You can add the missing bus or ferry under Connections.`, true);
   } else if (near) {
     setStatus(`No timetable data near ${from.name}. Transitous has no stops within a ${walkMin}-minute walk, so local buses or ferries there aren't in its data. The nearest stop it covers is ${near.name}, ${n0(near.dist / MI, near.dist < 16093 ? 1 : 0)} mi away. You can add the missing bus or ferry under Connections.`, true);
@@ -617,6 +674,7 @@ async function explainNoData(from, depart, tz, chosen) {
 
 // ---------- draw + stats ----------
 function redraw(fit) {
+  WALK = data.walk || WALK;
   limit = Math.min(Math.round(+$('hrs').value * 60), data.fetchedT);
   radius = +$('rad').value;
   bandsDef = makeBands(limit);
@@ -724,6 +782,8 @@ map.on('click', e => {
 // ---------- restore ----------
 drawLinks();
 if (saved.hrs) $('hrs').value = saved.hrs;
+if (saved.pace) $('pace').value = saved.pace;
+if (saved.prewalk) $('prewalk').value = saved.prewalk;
 if (saved.rad) $('rad').value = saved.rad;
 hrsOut();
 if (saved.start) { setStart(saved.start.lat, saved.start.lon, saved.start.name, saved.start.place, saved.start.sub); map.setView([saved.start.lat, saved.start.lon], 11); }
