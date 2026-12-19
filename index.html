@@ -94,6 +94,7 @@ input[type=range]{width:100%;accent-color:var(--accent);min-height:28px}
 
     <div style="margin-top:16px"><button class="go" id="goBtn" type="submit">Show zone</button></div>
     <p class="status" id="status" role="status"></p>
+    <div id="nearest"></div>
   </form>
 
 <style>
@@ -421,6 +422,7 @@ $('form').addEventListener('submit', async e => {
   const T = Math.round(+$('hrs').value * 60);
   if (sameQuery() && T <= data.fetchedT) return redraw();
   $('goBtn').disabled = true;
+  $('nearest').innerHTML = '';
   try {
     // 1. Time zone at the start, from the nearest stops
     let tz = deviceTz;
@@ -449,6 +451,7 @@ $('form').addEventListener('submit', async e => {
       if (p.lat == null || r.duration == null || r.duration > T) continue;
       pts.push({ lat: p.lat, lon: p.lon, d: r.duration, name: p.name || 'Stop', k: r.k ?? 0 });
     }
+    if (pts.length === 1) return explainNoData(start);
     if (!tz || tz === deviceTz) tz = all.find(r => r.place?.tz)?.place.tz || tz;
     data = { pts, fetchedT: T, key: queryKey(), tz, depart };
     redraw(true);
@@ -458,6 +461,41 @@ $('form').addEventListener('submit', async e => {
     $('goBtn').disabled = false;
   }
 });
+
+// ---------- nothing reachable: say why ----------
+async function nearestStop(at) {
+  for (const h of [0.03, 0.1, 0.3, 0.8]) {
+    const w = h / Math.cos(at.lat * Math.PI / 180);
+    let list = [];
+    try { list = await api(['/api/v6/map/stops', '/api/v1/map/stops'], { min: `${at.lat - h},${at.lon - w}`, max: `${at.lat + h},${at.lon + w}` }); } catch {}
+    if (Array.isArray(list) && list.length) {
+      let best = null;
+      for (const st of list) { const d = hav(at.lat, at.lon, st.lat, st.lon); if (!best || d < best.dist) best = { ...st, dist: d }; }
+      return best;
+    }
+  }
+  return null;
+}
+async function explainNoData(from) {
+  data = null; projCache.clear(); zone.redraw(); $('results').hidden = true;
+  setStatus('Nothing reachable. Looking for the nearest station with timetable data…');
+  const walkMin = from.place ? 30 : 15, near = await nearestStop(from);
+  const box = $('nearest');
+  if (near && near.dist <= walkMin * WALK) {
+    setStatus(`There are stops near ${from.name}, but nothing leaves from them within the time limit at that hour. Try another departure time.`, true);
+  } else if (near) {
+    setStatus(`No timetable data near ${from.name}. Transitous has no stops within a ${walkMin}-minute walk, so local buses or ferries there aren't in its data. The nearest stop it covers is ${near.name}, ${n0(near.dist / MI, near.dist < 16093 ? 1 : 0)} mi away.`, true);
+    box.innerHTML = `<button class="ghost" type="button">Start from ${esc(near.name)}</button>`;
+    box.querySelector('button').onclick = () => {
+      box.innerHTML = '';
+      setStart(near.lat, near.lon, near.name, false);
+      map.setView([near.lat, near.lon], 12);
+      $('form').requestSubmit();
+    };
+  } else {
+    setStatus(`Transitous has no timetable data within about 50 mi of ${from.name}.`, true);
+  }
+}
 
 // ---------- draw + stats ----------
 function redraw(fit) {
