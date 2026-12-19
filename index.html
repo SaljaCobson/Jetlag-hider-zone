@@ -122,6 +122,7 @@ h2{font-size:17px;margin:0 0 8px}
     <div style="margin-top:16px">
       <h2>Reach by hour</h2>
       <div class="bands" id="bands"></div>
+      <p class="hint">Orange line: edge of the whole zone. Everything outside is dimmed.</p>
     </div>
     <div style="margin-top:16px">
       <h2>Farthest reach in each direction</h2>
@@ -188,6 +189,32 @@ function projected(z) {
 function firstAtLeast(a, x) { let l = 0, h = a.length; while (l < h) { const m = (l + h) >> 1; if (a[m].x < x) l = m + 1; else h = m; } return l; }
 const reach = (d, end) => end - d < 0 ? -1 : Math.min(radius, (end - d) * WALK);
 
+// Outside the zone is dimmed, the zone gets a crisp edge, and hour bands are a light tint inside.
+const DARK = matchMedia('(prefers-color-scheme: dark)').matches;
+const DIM = DARK ? 'rgba(6,8,12,0.66)' : 'rgba(24,28,36,0.42)';
+const EDGE = '#ff4d2e', EDGE_W = 2.5, TINT = 0.4;
+const scratch = [document.createElement('canvas'), document.createElement('canvas')];
+function circles(ctx, pts, lo, hi, end, ox, oy, s, grow) {
+  ctx.beginPath();
+  for (let i = lo; i < hi; i++) {
+    const p = pts[i], m = reach(p.d, end);
+    if (m < 0) continue;
+    const rp = Math.max(m * p.m, 1.3) + grow, x = p.x - ox, y = p.y - oy;
+    if (x < -rp || y < -rp || x > s.x + rp || y > s.y + rp) continue;
+    ctx.moveTo(x + rp, y);
+    ctx.arc(x, y, rp, 0, Math.PI * 2);
+  }
+}
+function layer(k, w, h, r) {
+  const c = scratch[k];
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const x = c.getContext('2d');
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  x.globalCompositeOperation = 'source-over';
+  x.clearRect(0, 0, w, h);
+  x.scale(r, r);
+  return x;
+}
 const Zone = L.GridLayer.extend({
   createTile(c) {
     const t = document.createElement('canvas');
@@ -196,29 +223,34 @@ const Zone = L.GridLayer.extend({
     if (!data) return t;
     const ctx = t.getContext('2d');
     ctx.scale(r, r);
-    const ox = c.x * s.x, oy = c.y * s.y, pts = projected(c.z);
+    const ox = c.x * s.x, oy = c.y * s.y, pts = projected(c.z), all = bandsDef[bandsDef.length - 1].end;
     // points are sorted by x: only scan the slice that can touch this tile
-    const lo = firstAtLeast(pts, ox - pts.rMax), hi = firstAtLeast(pts, ox + s.x + pts.rMax);
-    for (let b = bandsDef.length - 1; b >= 0; b--) {
-      const end = bandsDef[b].end;
-      ctx.beginPath();
-      for (let i = lo; i < hi; i++) {
-        const p = pts[i];
-        const m = reach(p.d, end);
-        if (m < 0) continue;
-        const rp = Math.max(m * p.m, 1.3);
-        const x = p.x - ox, y = p.y - oy;
-        if (x < -rp || y < -rp || x > s.x + rp || y > s.y + rp) continue;
-        ctx.moveTo(x + rp, y);
-        ctx.arc(x, y, rp, 0, Math.PI * 2);
-      }
-      ctx.fillStyle = bandsDef[b].color;
-      ctx.fill();
-    }
+    const lo = firstAtLeast(pts, ox - pts.rMax - EDGE_W), hi = firstAtLeast(pts, ox + s.x + pts.rMax + EDGE_W);
+    const go = (x, end, grow) => circles(x, pts, lo, hi, end, ox, oy, s, grow);
+
+    // 1. dim everything, then cut the zone out of the dimming
+    ctx.fillStyle = DIM;
+    ctx.fillRect(0, 0, s.x, s.y);
+    ctx.globalCompositeOperation = 'destination-out';
+    go(ctx, all, 0); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+
+    // 2. hour bands as a light tint (drawn opaque off-screen, then laid on translucent)
+    const b = layer(0, t.width, t.height, r);
+    for (let k = bandsDef.length - 1; k >= 0; k--) { go(b, bandsDef[k].end, 0); b.fillStyle = bandsDef[k].color; b.fill(); }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = TINT; ctx.drawImage(scratch[0], 0, 0); ctx.globalAlpha = 1;
+
+    // 3. edge: the whole zone grown by a few pixels, minus the zone itself
+    const e = layer(1, t.width, t.height, r);
+    go(e, all, EDGE_W); e.fillStyle = EDGE; e.fill();
+    e.globalCompositeOperation = 'destination-out';
+    go(e, all, 0); e.fill();
+    ctx.drawImage(scratch[1], 0, 0);
     return t;
   }
 });
-const zone = new Zone({ opacity: 0.55, zIndex: 300, updateWhenZooming: false }).addTo(map);
+const zone = new Zone({ zIndex: 300, updateWhenZooming: false }).addTo(map);
 
 // ---------- helpers ----------
 function hav(a, b, c, d) {
