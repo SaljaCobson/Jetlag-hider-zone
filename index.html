@@ -48,6 +48,10 @@ input[type=range]{width:100%;accent-color:var(--accent);min-height:28px}
 .sugs li button:hover,.sugs li button:focus{background:var(--field)}
 .sugs small{display:block;color:var(--mute)}
 .hint{font-size:13px;color:var(--mute);margin:6px 0 0}
+.opt{font-weight:400;color:var(--mute)}
+.link{display:grid;grid-template-columns:minmax(0,1fr) 84px 44px;gap:6px;margin-bottom:6px}
+.link button{min-height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;cursor:pointer;font-size:18px}
+.note{font-size:13px;margin:6px 0 0;padding:8px 10px;border-radius:8px;background:var(--field)}
 .status{font-size:14px;min-height:21px}
 .status.err{color:var(--accent)}
 </style>
@@ -92,9 +96,17 @@ input[type=range]{width:100%;accent-color:var(--accent);min-height:28px}
       <p class="hint">Shrinks near the limit, to what you could still walk.</p>
     </div>
 
+    <div style="margin-top:10px">
+      <label>Connections the data is missing <span class="opt">optional</span></label>
+      <div id="links"></div>
+      <button class="ghost" id="addLink" type="button">Add a ferry, bus or ride</button>
+      <p class="hint">For example a ferry to Sorrento that takes 40 min. The zone carries on from there, assuming it leaves when you do.</p>
+    </div>
+
     <div style="margin-top:16px"><button class="go" id="goBtn" type="submit">Show zone</button></div>
     <p class="status" id="status" role="status"></p>
     <div id="nearest"></div>
+    <p class="note" id="note" hidden></p>
   </form>
 
 <style>
@@ -163,7 +175,8 @@ let radius = 805;
 let limit = 4 * 60;
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('jlhz') || '{}'); } catch { return {}; } })();
-const save = () => { try { localStorage.setItem('jlhz', JSON.stringify({ start, hrs: $('hrs').value, rad: $('rad').value })); } catch {} };
+let links = Array.isArray(saved.links) ? saved.links.filter(l => l && typeof l.to === 'string').slice(0, 5) : [];
+const save = () => { try { localStorage.setItem('jlhz', JSON.stringify({ start, hrs: $('hrs').value, rad: $('rad').value, links })); } catch {} };
 
 // ---------- map ----------
 const map = L.map('map', { zoomControl: true, preferCanvas: true }).setView([40.7178, -74.0431], 10);
@@ -436,10 +449,46 @@ $('hrs').addEventListener('change', () => { save(); if (data && sameQuery() && +
 $('rad').addEventListener('change', () => { save(); if (data) redraw(); });
 $('nowBtn').addEventListener('click', () => { $('when').value = ''; });
 
-const queryKey = () => start && `${start.lat.toFixed(5)},${start.lon.toFixed(5)}|${$('when').value}`;
+const queryKey = () => start && `${start.lat.toFixed(5)},${start.lon.toFixed(5)}|${$('when').value}|${JSON.stringify(links.filter(l => l.to.trim() && +l.min > 0))}`;
 const sameQuery = () => data && data.key === queryKey();
 
+// ---------- known connections ----------
+function drawLinks() {
+  $('links').innerHTML = links.map((l, i) => `<div class="link">
+    <input type="text" id="lt${i}" data-i="${i}" data-f="to" value="${esc(l.to)}" placeholder="To, e.g. Sorrento" aria-label="Connection ${i + 1} destination">
+    <input type="number" id="lm${i}" data-i="${i}" data-f="min" value="${esc(l.min)}" min="1" max="720" placeholder="min" aria-label="Connection ${i + 1} minutes">
+    <button type="button" data-x="${i}" aria-label="Remove connection ${i + 1}">×</button></div>`).join('');
+}
+$('links').addEventListener('input', e => { const t = e.target; if (t.dataset.f) { links[+t.dataset.i][t.dataset.f] = t.value; save(); } });
+$('links').addEventListener('click', e => { const b = e.target.closest('button[data-x]'); if (b) { links.splice(+b.dataset.x, 1); drawLinks(); save(); } });
+$('addLink').addEventListener('click', () => { if (links.length < 5) { links.push({ to: '', min: '' }); drawLinks(); $('lt' + (links.length - 1)).focus(); } });
+
+// ---------- dates without timetables ----------
+// Transitous only has current schedules. A date in the past (or far ahead) is moved to the same weekday and time this coming week.
+function ymdIn(tz, d = new Date()) {
+  const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  return p; // YYYY-MM-DD
+}
+function sameWeekdaySoon(val, tz) {
+  const [d, t] = val.split('T');
+  const wd = x => new Date(x + 'T12:00:00Z').getUTCDay();
+  const today = ymdIn(tz);
+  const add = (wd(d) - wd(today) + 7) % 7;
+  const n = new Date(today + 'T12:00:00Z'); n.setUTCDate(n.getUTCDate() + add);
+  return n.toISOString().slice(0, 10) + 'T' + t;
+}
+const daysFromToday = (val, tz) => (new Date(val.split('T')[0] + 'T12:00:00Z') - new Date(ymdIn(tz) + 'T12:00:00Z')) / 864e5;
+
 // ---------- run ----------
+async function reachFrom(o, T, depart, retry) {
+  const ask = () => api(['/api/v6/one-to-all', '/api/v1/one-to-all'], {
+    one: `${o.lat},${o.lon}`, maxTravelTime: T, time: depart.toISOString(), maxPreTransitTime: o.place ? 1800 : 900
+  }, b => setStatus(`Downloading stations from ${o.name}… ${n0(b / 1e6, 1)} MB`));
+  let res = await ask();
+  if (retry && !res?.all?.length) { setStatus('Nothing came back. Asking again…'); res = await ask(); }   // the shared server sometimes answers empty
+  return (res && res.all) || [];
+}
+
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   // Typed a town but didn't pick from the list: use the top match
@@ -457,6 +506,7 @@ $('form').addEventListener('submit', async e => {
   if (sameQuery() && T <= data.fetchedT) return redraw();
   $('goBtn').disabled = true;
   $('nearest').innerHTML = '';
+  $('note').hidden = true;
   try {
     // 1. Time zone at the start, from the nearest stops
     let tz = deviceTz;
@@ -470,27 +520,54 @@ $('form').addEventListener('submit', async e => {
         if (z) tz = z;
       } catch {}
     }
-    const depart = when ? zonedToDate(when, tz) : new Date();
 
-    // 2. Everything reachable
+    // 2. Departure: the chosen time, unless it's a date with no timetables
+    let use = when, moved = false;
+    if (when && daysFromToday(when, tz) < -25) { use = sameWeekdaySoon(when, tz); moved = true; }
+    let depart = use ? zonedToDate(use, tz) : new Date();
+
+    // 3. Everything reachable from the start
     setStatus(`Routing ${fmtH(T)} of transit from ${start.name}…`);
-    const ask = () => api(['/api/v6/one-to-all', '/api/v1/one-to-all'], {
-      one: `${start.lat},${start.lon}`, maxTravelTime: T, time: depart.toISOString(), maxPreTransitTime: start.place ? 1800 : 900
-    }, b => setStatus(`Downloading stations… ${n0(b / 1e6, 1)} MB`));
-    let res = await ask();
-    if (!res?.all?.length) { setStatus('Nothing came back. Asking again…'); res = await ask(); }   // the shared server sometimes answers empty
-
-    const all = (res && res.all) || [];
-    const pts = [{ lat: start.lat, lon: start.lon, d: 0, name: start.name, k: 0 }];
-    for (const r of all) {
-      const p = r.place || {};
-      if (p.lat == null || r.duration == null || r.duration > T) continue;
-      pts.push({ lat: p.lat, lon: p.lon, d: r.duration, name: p.name || 'Stop', k: r.k ?? 0 });
+    let all = await reachFrom(start, T, depart, !when);
+    if (!all.length && when && !moved) {
+      const alt = sameWeekdaySoon(when, tz);
+      if (alt !== when) {
+        setStatus('No timetable for that date. Trying the same weekday and time this week…');
+        const altAll = await reachFrom(start, T, zonedToDate(alt, tz), false);
+        if (altAll.length) { all = altAll; use = alt; moved = true; depart = zonedToDate(alt, tz); }
+      }
     }
+    const pts = [{ lat: start.lat, lon: start.lon, d: 0, name: start.name, k: 0 }];
+    const add = (list, offset) => {
+      for (const r of list) {
+        const p = r.place || {};
+        if (p.lat == null || r.duration == null || r.duration + offset > T) continue;
+        pts.push({ lat: p.lat, lon: p.lon, d: r.duration + offset, name: p.name || 'Stop', k: r.k ?? 0 });
+      }
+    };
+    add(all, 0);
+
+    // 4. Known connections the data is missing: carry on from each one
+    const legs = links.filter(l => l.to.trim() && +l.min > 0 && +l.min < T);
+    for (const l of legs) {
+      setStatus(`Finding ${l.to.trim()}…`);
+      const m = (await geocode(l.to.trim()))[0];
+      if (!m) throw new Error(`Couldn't find "${l.to.trim()}" for your connection. Try adding the region or country.`);
+      const off = Math.round(+l.min);
+      pts.push({ lat: m.lat, lon: m.lon, d: off, name: m.name, k: 1 });
+      setStatus(`Routing on from ${m.name}…`);
+      add(await reachFrom(m, T - off, new Date(depart.getTime() + off * 60000), false), off);
+    }
+
     if (pts.length === 1) return explainNoData(start, depart, tz, !!when);
     if (!tz || tz === deviceTz) tz = all.find(r => r.place?.tz)?.place.tz || tz;
     data = { pts, fetchedT: T, key: queryKey(), tz, depart };
     redraw(true);
+    if (moved) {
+      const fmt = v => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(v.split('T')[0] + 'T12:00:00Z'));
+      $('note').textContent = `Transitous only has current timetables, so there's nothing for ${fmt(when)}. This uses the same weekday and time on ${fmt(use)}. Seasonal services (summer ferries, for example) may differ.`;
+      $('note').hidden = false;
+    }
   } catch (err) {
     setStatus(err.message === 'Failed to fetch' ? 'Could not reach Transitous. Check your connection and try again.' : err.message, true);
   } finally {
@@ -520,10 +597,10 @@ async function explainNoData(from, depart, tz, chosen) {
   const box = $('nearest');
   if (near && near.dist <= walkMin * WALK) {
     setStatus(chosen
-      ? `Nothing runs from near ${from.name} leaving ${at} in Transitous's timetable. Dates more than a few weeks out are often not loaded yet. Tap Now and try again.`
-      : `Transitous has a stop near ${from.name} (${near.name}) but returned no departures from it right now. Its server may be busy, so try again in a minute. If it keeps happening, the local timetable is probably missing.`, true);
+      ? `Nothing runs from near ${from.name} leaving ${at} in Transitous's timetable. Dates more than a few weeks out are often not loaded yet. Tap Now and try again. You can add the missing bus or ferry under Connections.`
+      : `Transitous has a stop near ${from.name} (${near.name}) but returned no departures from it right now. Its server may be busy, so try again in a minute. If it keeps happening, the local timetable is probably missing. You can add the missing bus or ferry under Connections.`, true);
   } else if (near) {
-    setStatus(`No timetable data near ${from.name}. Transitous has no stops within a ${walkMin}-minute walk, so local buses or ferries there aren't in its data. The nearest stop it covers is ${near.name}, ${n0(near.dist / MI, near.dist < 16093 ? 1 : 0)} mi away.`, true);
+    setStatus(`No timetable data near ${from.name}. Transitous has no stops within a ${walkMin}-minute walk, so local buses or ferries there aren't in its data. The nearest stop it covers is ${near.name}, ${n0(near.dist / MI, near.dist < 16093 ? 1 : 0)} mi away. You can add the missing bus or ferry under Connections.`, true);
     box.innerHTML = `<button class="ghost" type="button">Start from ${esc(near.name)}</button>`;
     box.querySelector('button').onclick = () => {
       box.innerHTML = '';
@@ -643,6 +720,7 @@ map.on('click', e => {
 });
 
 // ---------- restore ----------
+drawLinks();
 if (saved.hrs) $('hrs').value = saved.hrs;
 if (saved.rad) $('rad').value = saved.rad;
 hrsOut();
