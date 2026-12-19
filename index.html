@@ -304,42 +304,39 @@ function setStart(lat, lon, name, isPlace, sub) {
 const OFFLINE = "Search can't reach the internet. If you opened this inside the Claude app, open the file in Chrome or Safari instead.";
 const KINDS = { city: 'City', town: 'Town', village: 'Village', hamlet: 'Village', suburb: 'Neighbourhood', neighbourhood: 'Neighbourhood', borough: 'Borough', municipality: 'Town', station: 'Station', halt: 'Station', stop_position: 'Stop', platform: 'Stop' };
 
-// Photon (OpenStreetMap) is good with plain town and city names; Transitous's own search is the fallback.
+// Photon (OpenStreetMap) knows towns and cities; Transitous's own search knows transit stops. Ask both and blend.
+async function photon(text, c) {
+  const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(text)}&limit=8&lang=en&lat=${c.lat}&lon=${c.lng}`);
+  if (!r.ok) return [];
+  const j = await r.json();
+  return (j.features || []).map(f => {
+    const p = f.properties || {}, [lon, lat] = f.geometry?.coordinates || [];
+    const kind = KINDS[p.osm_value] || (p.osm_key === 'railway' || p.osm_key === 'public_transport' ? 'Station' : '');
+    const place = p.osm_key === 'place' || p.type === 'city';
+    return { name: p.name || [p.housenumber, p.street].filter(Boolean).join(' ') || text, lat, lon, place,
+      sub: [kind, place ? '' : p.city, p.state, p.country].filter(Boolean).join(' · '),
+      rank: place ? 0 : kind === 'Station' ? 1 : 2 };
+  }).filter(m => m.lat != null);
+}
+async function transitous(text, c) {
+  const res = await api(['/api/v1/geocode'], { text, place: `${c.lat},${c.lng}`, numResults: 8 });
+  return (Array.isArray(res) ? res : []).map(m => {
+    const area = (m.areas || []).find(a => a.default)?.name || (m.areas || [])[0]?.name || '';
+    return { name: m.name, lat: m.lat, lon: m.lon, place: m.type === 'PLACE', sub: [m.type === 'STOP' ? 'Station' : '', area].filter(Boolean).join(' · '), rank: m.type === 'STOP' ? 1 : 2 };
+  });
+}
 async function geocode(text) {
   const c = map.getCenter();
-  let reached = false;
-  try {
-    const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(text)}&limit=8&lang=en&lat=${c.lat}&lon=${c.lng}&location_bias_scale=0.2`);
-    reached = true;
-    if (r.ok) {
-      const j = await r.json(), seen = new Set(), list = [];
-      for (const f of j.features || []) {
-        const p = f.properties || {}, [lon, lat] = f.geometry?.coordinates || [];
-        if (lat == null) continue;
-        const kind = KINDS[p.osm_value] || (p.osm_key === 'railway' || p.osm_key === 'public_transport' ? 'Station' : '');
-        const name = p.name || [p.housenumber, p.street].filter(Boolean).join(' ') || text;
-        const sub = [kind, p.osm_key === 'place' ? '' : p.city, p.state, p.country].filter(Boolean).join(' · ');
-        const key = name + '|' + sub;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const place = p.osm_key === 'place' || p.type === 'city';
-        list.push({ name, lat, lon, sub, place, rank: place ? 0 : kind === 'Station' ? 1 : 2 });
-      }
-      // towns and cities first, then stations, then everything else (shops, hotels…)
-      list.sort((a, b) => a.rank - b.rank);
-      if (list.length) return list;
-    }
-  } catch {}
-  try {
-    const res = await api(['/api/v1/geocode'], { text, place: `${c.lat},${c.lng}`, numResults: 8 });
-    return (Array.isArray(res) ? res : []).map(m => {
-      const area = (m.areas || []).find(a => a.default)?.name || (m.areas || [])[0]?.name || '';
-      return { name: m.name, lat: m.lat, lon: m.lon, sub: [m.type === 'STOP' ? 'Station' : '', area].filter(Boolean).join(' · '), place: m.type === 'PLACE' };
-    });
-  } catch (e) {
-    if (!reached) throw new Error(OFFLINE);
-    return [];
+  const [a, b] = await Promise.allSettled([photon(text, c), transitous(text, c)]);
+  if (a.status === 'rejected' && b.status === 'rejected') throw new Error(OFFLINE);
+  const all = [...(a.value || []), ...(b.value || [])];
+  // towns and cities first, then stations, then everything else (shops, hotels…); same thing twice is shown once
+  const seen = new Set(), list = [];
+  for (const m of all.sort((x, y) => x.rank - y.rank)) {
+    const key = m.name.toLowerCase() + '|' + m.lat.toFixed(2) + ',' + m.lon.toFixed(2);
+    if (!seen.has(key)) { seen.add(key); list.push(m); }
   }
+  return list.slice(0, 10);
 }
 
 function pick(m) {
