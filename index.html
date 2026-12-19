@@ -442,9 +442,11 @@ $('form').addEventListener('submit', async e => {
 
     // 2. Everything reachable
     setStatus(`Routing ${fmtH(T)} of transit from ${start.name}…`);
-    const res = await api(['/api/v6/one-to-all', '/api/v1/one-to-all'], {
+    const ask = () => api(['/api/v6/one-to-all', '/api/v1/one-to-all'], {
       one: `${start.lat},${start.lon}`, maxTravelTime: T, time: depart.toISOString(), maxPreTransitTime: start.place ? 1800 : 900
     }, b => setStatus(`Downloading stations… ${n0(b / 1e6, 1)} MB`));
+    let res = await ask();
+    if (!res?.all?.length) { setStatus('Nothing came back. Asking again…'); res = await ask(); }   // the shared server sometimes answers empty
 
     const all = (res && res.all) || [];
     const pts = [{ lat: start.lat, lon: start.lon, d: 0, name: start.name, k: 0 }];
@@ -453,7 +455,7 @@ $('form').addEventListener('submit', async e => {
       if (p.lat == null || r.duration == null || r.duration > T) continue;
       pts.push({ lat: p.lat, lon: p.lon, d: r.duration, name: p.name || 'Stop', k: r.k ?? 0 });
     }
-    if (pts.length === 1) return explainNoData(start);
+    if (pts.length === 1) return explainNoData(start, depart, tz, !!when);
     if (!tz || tz === deviceTz) tz = all.find(r => r.place?.tz)?.place.tz || tz;
     data = { pts, fetchedT: T, key: queryKey(), tz, depart };
     redraw(true);
@@ -478,13 +480,16 @@ async function nearestStop(at) {
   }
   return null;
 }
-async function explainNoData(from) {
+async function explainNoData(from, depart, tz, chosen) {
+  const at = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(depart);
   data = null; projCache.clear(); zone.redraw(); $('results').hidden = true;
   setStatus('Nothing reachable. Looking for the nearest station with timetable data…');
   const walkMin = from.place ? 30 : 15, near = await nearestStop(from);
   const box = $('nearest');
   if (near && near.dist <= walkMin * WALK) {
-    setStatus(`Transitous lists a stop near ${from.name} (${near.name}) but has no departures from it at that time. Usually the local operator's timetable isn't in its data or the service is seasonal. Try another time, or start from the nearest rail station.`, true);
+    setStatus(chosen
+      ? `Nothing runs from near ${from.name} leaving ${at} in Transitous's timetable. Dates more than a few weeks out are often not loaded yet. Tap Now and try again.`
+      : `Transitous has a stop near ${from.name} (${near.name}) but returned no departures from it right now. Its server may be busy, so try again in a minute. If it keeps happening, the local timetable is probably missing.`, true);
   } else if (near) {
     setStatus(`No timetable data near ${from.name}. Transitous has no stops within a ${walkMin}-minute walk, so local buses or ferries there aren't in its data. The nearest stop it covers is ${near.name}, ${n0(near.dist / MI, near.dist < 16093 ? 1 : 0)} mi away.`, true);
     box.innerHTML = `<button class="ghost" type="button">Start from ${esc(near.name)}</button>`;
