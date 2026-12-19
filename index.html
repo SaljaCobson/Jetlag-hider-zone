@@ -296,6 +296,7 @@ async function api(paths, params, onBytes) {
 function setStart(lat, lon, name, isPlace, sub) {
   start = { lat, lon, name: name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`, place: !!isPlace, sub: sub || '' };
   $('q').value = start.name;
+  qEdited = false;
   pin.setLatLng([lat, lon]).addTo(map);
   $('startHint').textContent = (start.place ? `Starting from the centre of ${start.name}` : start.sub ? `Starting from ${start.name}` : 'Or tap anywhere on the map') + (start.sub ? ` (${start.sub}).` : '.');
   save();
@@ -346,10 +347,11 @@ function pick(m) {
   map.setView([m.lat, m.lon], m.place ? 11 : Math.max(map.getZoom(), 13));
 }
 
-let sugTimer, sugReq = 0, sugList = [], sugText = '';
+let sugTimer, sugReq = 0, sugList = [], sugText = '', qEdited = false;
 function showSugs(html) { $('sugs').innerHTML = html; $('sugs').hidden = false; }
 $('q').addEventListener('input', () => {
   clearTimeout(sugTimer);
+  qEdited = true;
   const text = $('q').value.trim();
   sugReq++; sugList = []; sugText = ''; $('sugs').hidden = true;
   if (text.length < 2) return;
@@ -410,7 +412,7 @@ $('form').addEventListener('submit', async e => {
   e.preventDefault();
   // Typed a town but didn't pick from the list: use the top match
   const typed = $('q').value.trim();
-  if (typed && (!start || typed !== start.name)) {
+  if (typed && (!start || qEdited)) {
     setStatus(`Finding ${typed}…`);
     try {
       const list = await geocode(typed);
