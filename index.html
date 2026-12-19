@@ -129,13 +129,14 @@ h2{font-size:17px;margin:0 0 8px}
     <p class="hint" style="margin-top:12px">Tap the map to check a spot.</p>
   </section>
 
-  <p class="foot">Timetables from <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a>, a community-run worldwide transit router; coverage depends on each agency's open data, and delays aren't modelled. Walking at 4.8 km/h, up to 15 min to the first stop (30 min from a town or city centre). Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, © CARTO.</p>
+  <p class="foot">Timetables from <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a>, a community-run worldwide transit router; coverage depends on each agency's open data, and delays aren't modelled. Walking at 4.8 km/h, up to 15 min to the first stop (30 min from a town or city centre). Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
 </aside>
 
 <style>
 .map{position:relative;min-height:320px}
 #map{position:absolute;inset:0;background:var(--field)}
 .leaflet-container{font:13px/1.4 Inter,system-ui,sans-serif}
+@media (prefers-color-scheme:dark){.base{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}}
 .pin{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 1px 6px #0007}
 .popup b{display:block;font-size:14px}
 .popup button{margin-top:8px;min-height:36px;padding:0 12px;border-radius:8px;border:1px solid #ccc;background:#fff;color:#111;cursor:pointer;font-weight:600}
@@ -163,10 +164,9 @@ const saved = (() => { try { return JSON.parse(localStorage.getItem('jlhz') || '
 const save = () => { try { localStorage.setItem('jlhz', JSON.stringify({ start, hrs: $('hrs').value, rad: $('rad').value })); } catch {} };
 
 // ---------- map ----------
-const dark = matchMedia('(prefers-color-scheme: dark)').matches;
 const map = L.map('map', { zoomControl: true, preferCanvas: true }).setView([40.7178, -74.0431], 10);
-L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/${dark ? 'dark_all' : 'voyager'}/{z}/{x}/{y}{r}.png`, {
-  subdomains: 'abcd', maxZoom: 19, attribution: '© OpenStreetMap contributors © CARTO'
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, className: 'base', attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
 }).addTo(map).once('tileerror', () => setStatus("The map can't load here. Open the file in Chrome or Safari, not inside the Claude app.", true));
 const pin = L.marker([0, 0], { icon: L.divIcon({ className: '', html: '<div class="pin"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) });
 
