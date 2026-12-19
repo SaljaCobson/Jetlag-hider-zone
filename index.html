@@ -293,11 +293,11 @@ async function api(paths, params, onBytes) {
 
 // ---------- start point ----------
 // A town or city starts from its centre, so allow a longer walk to the first stop.
-function setStart(lat, lon, name, isPlace) {
-  start = { lat, lon, name: name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`, place: !!isPlace };
+function setStart(lat, lon, name, isPlace, sub) {
+  start = { lat, lon, name: name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`, place: !!isPlace, sub: sub || '' };
   $('q').value = start.name;
   pin.setLatLng([lat, lon]).addTo(map);
-  $('startHint').textContent = start.place ? `Starting from the centre of ${start.name}.` : 'Or tap anywhere on the map.';
+  $('startHint').textContent = (start.place ? `Starting from the centre of ${start.name}` : start.sub ? `Starting from ${start.name}` : 'Or tap anywhere on the map') + (start.sub ? ` (${start.sub}).` : '.');
   save();
 }
 
@@ -322,8 +322,11 @@ async function geocode(text) {
         const key = name + '|' + sub;
         if (seen.has(key)) continue;
         seen.add(key);
-        list.push({ name, lat, lon, sub, place: p.osm_key === 'place' || p.type === 'city' });
+        const place = p.osm_key === 'place' || p.type === 'city';
+        list.push({ name, lat, lon, sub, place, rank: place ? 0 : kind === 'Station' ? 1 : 2 });
       }
+      // towns and cities first, then stations, then everything else (shops, hotels…)
+      list.sort((a, b) => a.rank - b.rank);
       if (list.length) return list;
     }
   } catch {}
@@ -341,7 +344,7 @@ async function geocode(text) {
 
 function pick(m) {
   clearTimeout(sugTimer); sugReq++;   // drop any search still in flight
-  setStart(m.lat, m.lon, m.name, m.place);
+  setStart(m.lat, m.lon, m.name, m.place, m.sub);
   $('sugs').hidden = true;
   map.setView([m.lat, m.lon], m.place ? 11 : Math.max(map.getZoom(), 13));
 }
@@ -607,7 +610,7 @@ map.on('click', e => {
 if (saved.hrs) $('hrs').value = saved.hrs;
 if (saved.rad) $('rad').value = saved.rad;
 hrsOut();
-if (saved.start) { setStart(saved.start.lat, saved.start.lon, saved.start.name, saved.start.place); map.setView([saved.start.lat, saved.start.lon], 11); }
+if (saved.start) { setStart(saved.start.lat, saved.start.lon, saved.start.name, saved.start.place, saved.start.sub); map.setView([saved.start.lat, saved.start.lon], 11); }
 }
 </script>
 </body>
