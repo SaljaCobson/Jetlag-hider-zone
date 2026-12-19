@@ -485,7 +485,7 @@ async function explainNoData(from) {
   const walkMin = from.place ? 30 : 15, near = await nearestStop(from);
   const box = $('nearest');
   if (near && near.dist <= walkMin * WALK) {
-    setStatus(`There are stops near ${from.name}, but nothing leaves from them within the time limit at that hour. Try another departure time.`, true);
+    setStatus(`Transitous lists a stop near ${from.name} (${near.name}) but has no departures from it at that time. Usually the local operator's timetable isn't in its data or the service is seasonal. Try another time, or start from the nearest rail station.`, true);
   } else if (near) {
     setStatus(`No timetable data near ${from.name}. Transitous has no stops within a ${walkMin}-minute walk, so local buses or ferries there aren't in its data. The nearest stop it covers is ${near.name}, ${n0(near.dist / MI, near.dist < 16093 ? 1 : 0)} mi away.`, true);
     box.innerHTML = `<button class="ghost" type="button">Start from ${esc(near.name)}</button>`;
