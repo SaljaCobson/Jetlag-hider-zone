@@ -523,8 +523,9 @@ async function reachFrom(o, T, depart, retry) {
     maxPreTransitTime: +$('prewalk').value * 60, pedestrianSpeed: (WALK / 60).toFixed(2)
   }, b => setStatus(`Downloading stations from ${o.name}… ${n0(b / 1e6, 1)} MB`));
   let res = await ask();
-  if (retry && !res?.all?.length) { setStatus('Nothing came back. Asking again…'); res = await ask(); }   // the shared server sometimes answers empty
-  return (res && res.all) || [];
+  if (retry && !res?.all?.some(r => r.duration >= 0)) { setStatus('Nothing came back. Asking again…'); res = await ask(); }   // the shared server sometimes answers empty
+  // For dates outside its timetables the server can answer with negative travel times: those aren't real trips
+  return ((res && res.all) || []).filter(r => r.duration >= 0);
 }
 
 $('form').addEventListener('submit', async e => {
