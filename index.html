@@ -99,27 +99,6 @@ input[type=time]{width:100%;min-height:44px;padding:10px 12px;border:1px solid v
       <p class="hint">Near the time limit it shrinks to the distance you could still walk.</p>
     </div>
 
-    <div style="margin-top:10px;display:grid;gap:10px">
-      <div>
-        <label for="pace">Walking pace</label>
-        <select id="pace">
-          <option value="67">4 km/h (2.5 mph)</option>
-          <option value="80" selected>4.8 km/h (3 mph)</option>
-          <option value="93">5.6 km/h (3.5 mph)</option>
-        </select>
-      </div>
-      <div>
-        <label for="prewalk">Longest walk to the first stop</label>
-        <select id="prewalk">
-          <option value="5">5 min</option>
-          <option value="10">10 min</option>
-          <option value="15" selected>15 min</option>
-          <option value="20">20 min</option>
-          <option value="30">30 min</option>
-        </select>
-      </div>
-    </div>
-
     <div style="margin-top:10px">
       <label>Connections the data is missing <span class="opt">optional</span></label>
       <div id="links"></div>
@@ -167,7 +146,7 @@ h2{font-size:17px;margin:0 0 8px}
     <p class="hint" style="margin-top:12px">Tap the map to check a spot.</p>
   </section>
 
-  <p class="foot">Timetables from <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a>, a community-run worldwide transit router; coverage depends on each agency's open data, and delays aren't modelled. Walking pace and the longest walk to the first stop are the settings above. Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
+  <p class="foot">Timetables from <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a>, a community-run worldwide transit router; coverage depends on each agency's open data, and delays aren't modelled. Walking is at 3 mph, with up to a 15-minute walk to the first stop. Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
 </aside>
 
 <style>
@@ -186,7 +165,8 @@ h2{font-size:17px;margin:0 0 8px}
 <script>
 {
 const API = 'https://api.transitous.org';
-let WALK = 80;              // metres per minute, from the Walking pace setting
+const WALK = 80;            // metres per minute (3 mph)
+const PREWALK = 15;         // longest walk to the first stop, in minutes
 const MI = 1609.344;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -200,7 +180,7 @@ let limit = 4 * 60;
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('jlhz') || '{}'); } catch { return {}; } })();
 let links = Array.isArray(saved.links) ? saved.links.filter(l => l && typeof l.to === 'string').slice(0, 5).map(l => ({ to: l.to, dep: l.dep || '', arr: l.arr || '' })) : [];
-const save = () => { try { localStorage.setItem('jlhz', JSON.stringify({ start, hrs: $('hrs').value, rad: $('rad').value, pace: $('pace').value, prewalk: $('prewalk').value, links })); } catch {} };
+const save = () => { try { localStorage.setItem('jlhz', JSON.stringify({ start, hrs: $('hrs').value, rad: $('rad').value, links })); } catch {} };
 let standIn = null;   // set only when the user chooses a stand-in date
 
 // ---------- map ----------
@@ -362,7 +342,6 @@ async function api(paths, params, onBytes) {
 }
 
 // ---------- start point ----------
-// A town or city starts from its centre, so allow a longer walk to the first stop.
 function setStart(lat, lon, name, isPlace, sub) {
   start = { lat, lon, name: name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`, place: !!isPlace, sub: sub || '' };
   $('q').value = start.name;
@@ -479,12 +458,10 @@ const hrsOut = () => { $('hrsOut').textContent = fmtH(+$('hrs').value * 60); };
 $('hrs').addEventListener('input', hrsOut);
 $('hrs').addEventListener('change', () => { save(); if (data && sameQuery() && +$('hrs').value * 60 <= data.fetchedT) redraw(); });
 $('rad').addEventListener('change', () => { save(); if (data) redraw(); });
-$('pace').addEventListener('change', save);
-$('prewalk').addEventListener('change', save);
 $('when').addEventListener('input', () => { standIn = null; });
 $('nowBtn').addEventListener('click', () => { $('when').value = ''; });
 
-const queryKey = () => start && [start.lat.toFixed(5), start.lon.toFixed(5), $('when').value, $('pace').value, $('prewalk').value, JSON.stringify(links)].join('|');
+const queryKey = () => start && [start.lat.toFixed(5), start.lon.toFixed(5), $('when').value, JSON.stringify(links)].join('|');
 const sameQuery = () => data && data.key === queryKey();
 
 // ---------- known connections ----------
@@ -520,7 +497,7 @@ function sameWeekdaySoon(val, tz) {
 async function reachFrom(o, T, depart, retry) {
   const ask = () => api(['/api/v6/one-to-all', '/api/v1/one-to-all'], {
     one: `${o.lat},${o.lon}`, maxTravelTime: T, time: depart.toISOString(),
-    maxPreTransitTime: +$('prewalk').value * 60, pedestrianSpeed: (WALK / 60).toFixed(2)
+    maxPreTransitTime: PREWALK * 60, pedestrianSpeed: (WALK / 60).toFixed(2)
   }, b => setStatus(`Downloading stations from ${o.name}… ${n0(b / 1e6, 1)} MB`));
   let res = await ask();
   if (retry && !res?.all?.some(r => r.duration >= 0)) { setStatus('Nothing came back. Asking again…'); res = await ask(); }   // the shared server sometimes answers empty
@@ -555,7 +532,6 @@ $('form').addEventListener('submit', async e => {
     legs.push({ to, dep: l.dep, arr: l.arr });
   }
 
-  WALK = +$('pace').value;
   $('goBtn').disabled = true;
   $('nearest').innerHTML = '';
   $('note').hidden = true;
@@ -609,7 +585,7 @@ $('form').addEventListener('submit', async e => {
 
     if (pts.length === 1) return explainNoData(start, depart, tz, when);
     if (!tz || tz === deviceTz) tz = seenTz || tz;
-    data = { pts, fetchedT: T, key: queryKey(), tz, depart, walk: WALK };
+    data = { pts, fetchedT: T, key: queryKey(), tz, depart };
     redraw(true);
 
     const notes = [];
@@ -643,7 +619,7 @@ async function explainNoData(from, depart, tz, chosen) {   // chosen: the Leavin
   const at = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(depart);
   data = null; projCache.clear(); zone.redraw(); $('results').hidden = true;
   setStatus('Nothing reachable. Looking for the nearest station with timetable data…');
-  const walkMin = +$('prewalk').value, near = await nearestStop(from);
+  const walkMin = PREWALK, near = await nearestStop(from);
   const box = $('nearest');
   const alt = chosen && sameWeekdaySoon(chosen, tz);
   if (chosen && alt !== chosen) {
@@ -675,7 +651,6 @@ async function explainNoData(from, depart, tz, chosen) {   // chosen: the Leavin
 
 // ---------- draw + stats ----------
 function redraw(fit) {
-  WALK = data.walk || WALK;
   limit = Math.min(Math.round(+$('hrs').value * 60), data.fetchedT);
   radius = +$('rad').value;
   bandsDef = makeBands(limit);
@@ -783,8 +758,6 @@ map.on('click', e => {
 // ---------- restore ----------
 drawLinks();
 if (saved.hrs) $('hrs').value = saved.hrs;
-if (saved.pace) $('pace').value = saved.pace;
-if (saved.prewalk) $('prewalk').value = saved.prewalk;
 if (saved.rad) $('rad').value = saved.rad;
 hrsOut();
 if (saved.start) { setStart(saved.start.lat, saved.start.lon, saved.start.name, saved.start.place, saved.start.sub); map.setView([saved.start.lat, saved.start.lon], 11); }
